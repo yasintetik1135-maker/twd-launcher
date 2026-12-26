@@ -18,14 +18,22 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var statusText: TextView
     private lateinit var exeText: TextView
+    private lateinit var pathText: TextView
+    private lateinit var runtimeStatusText: TextView
     private lateinit var btnPlay: Button
     private lateinit var btnExtract: Button
+    private lateinit var btnRescan: Button
 
-    private val gameDir = File(
-        Environment.getExternalStorageDirectory(),
-        "Download/The.Walking.Dead.Streets.of.Survival"
-    )
+    private val candidateDirs: List<File> by lazy {
+        val root = Environment.getExternalStorageDirectory()
+        listOf(
+            File(root, "Download/New Folder/The.Walking.Dead.Streets.of.Survival"),
+            File(root, "Download/The.Walking.Dead.Streets.of.Survival")
+        )
+    }
+
     private val runtimeDir: File by lazy { File(filesDir, "runtime") }
+    private var gameDir: File? = null
     private var targetExe: File? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -34,19 +42,28 @@ class MainActivity : AppCompatActivity() {
 
         statusText = findViewById(R.id.statusText)
         exeText = findViewById(R.id.exeText)
+        pathText = findViewById(R.id.pathText)
+        runtimeStatusText = findViewById(R.id.runtimeStatusText)
         btnPlay = findViewById(R.id.btnPlay)
         btnExtract = findViewById(R.id.btnExtract)
+        btnRescan = findViewById(R.id.btnRescan)
 
         checkStoragePermission()
         scanGameFolder()
+        updateRuntimeStatus()
 
         btnExtract.setOnClickListener { extractEmbeddedRuntime() }
         btnPlay.setOnClickListener { launchGame() }
+        btnRescan.setOnClickListener {
+            scanGameFolder()
+            updateRuntimeStatus()
+        }
     }
 
     override fun onResume() {
         super.onResume()
         scanGameFolder()
+        updateRuntimeStatus()
     }
 
     private fun checkStoragePermission() {
@@ -58,26 +75,54 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun findGameFolder(): File? {
+        candidateDirs.firstOrNull { it.exists() && it.isDirectory }?.let { return it }
+        val downloadRoot = File(Environment.getExternalStorageDirectory(), "Download")
+        if (!downloadRoot.exists()) return null
+        return downloadRoot.walkTopDown()
+            .maxDepth(3)
+            .firstOrNull { it.isDirectory && it.name.equals("The.Walking.Dead.Streets.of.Survival", ignoreCase = true) }
+    }
+
     private fun scanGameFolder() {
-        if (!gameDir.exists()) {
-            exeText.text = "Klasör bulunamadı: ${gameDir.absolutePath}"
+        val dir = findGameFolder()
+        gameDir = dir
+        if (dir == null) {
+            exeText.text = "Klasör bulunamadı"
+            pathText.text = "Aranan: Download/New Folder/The.Walking.Dead.Streets.of.Survival"
+            targetExe = null
+            statusText.text = "Durum: Tüm dosya erişim iznini ve klasör konumunu kontrol et."
             return
         }
-        val exes = gameDir.walkTopDown()
+
+        pathText.text = dir.absolutePath
+        val exes = dir.walkTopDown()
             .filter { it.isFile && it.extension.equals("exe", ignoreCase = true) }
             .filterNot { it.name.contains("unins", true) || it.name.contains("crash", true) }
             .toList()
 
         targetExe = exes.maxByOrNull { it.length() }
-        exeText.text = if (targetExe != null) {
-            "Algılanan EXE: ${targetExe!!.name}"
+        if (targetExe != null) {
+            exeText.text = targetExe!!.name
+            statusText.text = "Durum: Oyun dosyası algılandı (${exes.size} exe bulundu)."
         } else {
-            "Klasörde .exe bulunamadı (${gameDir.name})"
+            exeText.text = "Klasörde .exe yok"
+            statusText.text = "Durum: Klasör bulundu ama içinde .exe dosyası yok."
+        }
+    }
+
+    private fun updateRuntimeStatus() {
+        val box64 = File(runtimeDir, "bin/box64")
+        val wine = File(runtimeDir, "bin/wine64")
+        runtimeStatusText.text = if (box64.exists() && wine.exists()) {
+            "Runtime: Kurulu (Box64 + Wine64)"
+        } else {
+            "Runtime: Eksik (runtime.zip gerekli)"
         }
     }
 
     private fun extractEmbeddedRuntime() {
-        statusText.text = "Gömülü runtime çıkartılıyor..."
+        statusText.text = "Durum: Gömülü runtime çıkartılıyor..."
         btnExtract.isEnabled = false
         thread {
             try {
@@ -100,12 +145,13 @@ class MainActivity : AppCompatActivity() {
                 }
                 zipStream.close()
                 runOnUiThread {
-                    statusText.text = "Runtime hazır: ${runtimeDir.absolutePath}"
+                    statusText.text = "Durum: Runtime kurulumu tamamlandı."
+                    updateRuntimeStatus()
                     btnExtract.isEnabled = true
                 }
             } catch (e: Exception) {
                 runOnUiThread {
-                    statusText.text = "Runtime paketi bulunamadı (assets/runtime/runtime.zip eklenmeli)"
+                    statusText.text = "Durum: APK içinde runtime.zip bulunamadı."
                     btnExtract.isEnabled = true
                 }
             }
@@ -115,17 +161,17 @@ class MainActivity : AppCompatActivity() {
     private fun launchGame() {
         val exe = targetExe
         if (exe == null) {
-            statusText.text = "Önce klasörde .exe dosyası olmalı."
+            statusText.text = "Durum: Başlatılacak .exe bulunamadı."
             return
         }
         val box64 = File(runtimeDir, "bin/box64")
         val wine = File(runtimeDir, "bin/wine64")
         if (!box64.exists() || !wine.exists()) {
-            statusText.text = "Önce gömülü runtime kurulu olmalı (RUNTIME KUR)."
+            statusText.text = "Durum: Önce runtime kurulmalı (RUNTIME KUR)."
             return
         }
 
-        statusText.text = "Başlatılıyor: ${exe.name}..."
+        statusText.text = "Durum: Başlatılıyor -> ${exe.name}"
         thread {
             try {
                 val pb = ProcessBuilder(box64.absolutePath, wine.absolutePath, exe.absolutePath)
@@ -140,11 +186,11 @@ class MainActivity : AppCompatActivity() {
                 val process = pb.start()
                 val exitCode = process.waitFor()
                 runOnUiThread {
-                    statusText.text = "Oyun kapandı (çıkış kodu: $exitCode)"
+                    statusText.text = "Durum: Oyun kapandı (kod: $exitCode)"
                 }
             } catch (e: Exception) {
                 runOnUiThread {
-                    statusText.text = "Başlatma hatası: ${e.message}"
+                    statusText.text = "Hata: ${e.message}"
                 }
             }
         }
